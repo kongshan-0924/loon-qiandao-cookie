@@ -1,0 +1,246 @@
+/**
+ * 聚合签到 Cookie 一键提取脚本（Loon 专用）
+ *
+ * 支持站点（一插件三用）：
+ *   1. 京东移动端（home.m / me-api / api.m.jd.com） -> pt_key=...; pt_pin=...; （填 JD_APP_COOKIE）
+ *      自动区分「M 端网页长效（非 app_open，约 15–30 天）」与「App 短效（app_open，约 1–2 天）」
+ *   2. 京东 PC 态（bean / club / home / order.jd.com）-> thor=...; pin=...;      （填 JD_COOKIE）
+ *   3. 小黑盒（api.xiaoheihe.cn）                    -> 自动组装标准 4 字段 JSON（填 HEYBOX_COOKIE）
+ *
+ * 可选参数（通过插件 [Argument] 传入）：
+ *   panelUrl：点击通知后自动跳转的网址（留空则点击通知仅写入剪贴板）
+ */
+
+const COOLDOWN_MS = 15000;
+const STORE_KEYS = {
+  jd: "qiandao_last_jd_cookie",
+  jdTs: "qiandao_last_jd_ts",
+  jdShort: "qiandao_last_jd_short_cookie",
+  jdShortTs: "qiandao_last_jd_short_ts",
+  jdPc: "qiandao_last_jd_pc_cookie",
+  jdPcTs: "qiandao_last_jd_pc_ts",
+  heybox: "qiandao_last_heybox_cookie",
+  heyboxTs: "qiandao_last_heybox_ts",
+};
+
+function readPanelUrl() {
+  if (typeof $argument === "undefined" || $argument == null) return "";
+  let raw = "";
+  if (typeof $argument === "object") {
+    raw = String($argument.panelUrl || "");
+  } else {
+    const str = String($argument).trim();
+    const m = str.match(/(?:^|[&,;\s])panelUrl=([^&,;\s]+)/);
+    raw = m ? m[1] : (/^https?:\/\//i.test(str) ? str : "");
+  }
+  raw = raw.trim();
+  if (!raw || raw === "{panelUrl}" || !/^https?:\/\//i.test(raw)) return "";
+  return raw;
+}
+
+function getHeader(headers, key) {
+  if (!headers) return "";
+  const target = key.toLowerCase();
+  for (const k of Object.keys(headers)) {
+    if (k.toLowerCase() === target) return String(headers[k] || "");
+  }
+  return "";
+}
+
+function matchCookie(cookieStr, name) {
+  if (!cookieStr) return "";
+  const m = cookieStr.match(new RegExp("(?:^|[;\\s])" + name + "=([^;\\s]+)"));
+  return m ? m[1] : "";
+}
+
+function matchQuery(url, name) {
+  if (!url) return "";
+  const m = url.match(new RegExp("[?&]" + name + "=([^&#]+)"));
+  return m ? decodeURIComponent(m[1]) : "";
+}
+
+function maskText(str) {
+  if (!str) return "";
+  let s = str;
+  try { s = decodeURIComponent(str); } catch (_) {}
+  if (s.length <= 4) return s.slice(0, 1) + "***";
+  return s.slice(0, 2) + "***" + s.slice(-2);
+}
+
+function isShortAppOpen(ptKey) {
+  return /^app_open/i.test(String(ptKey || ""));
+}
+
+function inCooldown(tsKey) {
+  const prev = Number($persistentStore.read(tsKey) || "0");
+  return prev > 0 && Date.now() - prev < COOLDOWN_MS;
+}
+
+function markNotified(tsKey) {
+  $persistentStore.write(String(Date.now()), tsKey);
+}
+
+function notifyCopy(title, subtitle, body, payload) {
+  const attach = { clipboard: payload };
+  const url = readPanelUrl();
+  if (url) attach.openUrl = url;
+  $notification.post(title, subtitle, body, attach);
+}
+
+function shouldSkipNotify(valKey, tsKey, formatted) {
+  const prev = $persistentStore.read(valKey) || "";
+  // 同一凭据 15 秒内防抖；若凭据值变化（例如刚重新登录拿到新 thor/pt_key），立即放行通知
+  return formatted === prev && inCooldown(tsKey);
+}
+
+function handleJdApp(cookie) {
+  const ptKey = matchCookie(cookie, "pt_key");
+  const ptPin = matchCookie(cookie, "pt_pin");
+  if (!ptKey || ptKey.length < 10 || !ptPin) return false;
+
+  const formatted = "pt_key=" + ptKey + "; pt_pin=" + ptPin + ";";
+  const shortToken = isShortAppOpen(ptKey);
+  const valKey = shortToken ? STORE_KEYS.jdShort : STORE_KEYS.jd;
+  const tsKey = shortToken ? STORE_KEYS.jdShortTs : STORE_KEYS.jdTs;
+
+  const skip = shouldSkipNotify(valKey, tsKey, formatted);
+  $persistentStore.write(formatted, valKey);
+  // 仅当还没有缓存过长效网页 pt_key 时，才把短效值作为兜底写入主缓存，避免误覆盖长效缓存
+  if (shortToken) {
+    const existingMain = $persistentStore.read(STORE_KEYS.jd) || "";
+    if (!existingMain || isShortAppOpen(matchCookie(existingMain, "pt_key"))) {
+      $persistentStore.write(formatted, STORE_KEYS.jd);
+    }
+  }
+  if (skip) return true;
+  markNotified(tsKey);
+
+  const hasUrl = !!readPanelUrl();
+  if (shortToken) {
+    notifyCopy(
+      "京东【移动端·短效】Cookie 已提取",
+      "账号：" + maskText(ptPin) + "（App短效 1-2天）→ 贴 JD_APP_COOKIE",
+      "此为 App 短效 app_open；建议改用 Safari 登 home.m.jd.com 抓长效 Cookie（急用也可点通知复制）。",
+      formatted
+    );
+  } else {
+    notifyCopy(
+      "京东【移动端·长效】Cookie 已提取",
+      "账号：" + maskText(ptPin) + "（M端长效 15-30天）→ 贴 JD_APP_COOKIE",
+      hasUrl
+        ? "点击通知复制到剪贴板并打开看板（移动 7 入口签到 + 一键价保）。"
+        : "点击通知复制到剪贴板，贴到看板 JD_APP_COOKIE 保存即可。",
+      formatted
+    );
+  }
+  console.log(
+    "[聚合签到] 已提取京东移动端" + (shortToken ? "短效(app_open)" : "长效(M端)") +
+    " Cookie（账号 " + maskText(ptPin) + "，长度 " + formatted.length + "）"
+  );
+  return true;
+}
+
+function handleJdPc(cookie) {
+  const thor = matchCookie(cookie, "thor");
+  const pin = matchCookie(cookie, "pin");
+  if (!thor || thor.length < 20 || !pin) return false;
+
+  const formatted = "thor=" + thor + "; pin=" + pin + ";";
+  const skip = shouldSkipNotify(STORE_KEYS.jdPc, STORE_KEYS.jdPcTs, formatted);
+  $persistentStore.write(formatted, STORE_KEYS.jdPc);
+  if (skip) return true;
+  markNotified(STORE_KEYS.jdPcTs);
+
+  const hasUrl = !!readPanelUrl();
+  notifyCopy(
+    "京东【PC 态】Cookie 已提取",
+    "账号：" + maskText(pin) + " → 贴到 JD_COOKIE",
+    hasUrl
+      ? "点击通知复制到剪贴板并打开看板（PC 签到 + AI 自动评价）。"
+      : "点击通知复制到剪贴板，贴到看板 JD_COOKIE 保存即可。",
+    formatted
+  );
+  console.log("[聚合签到] 已提取京东 PC 态 Cookie（账号 " + maskText(pin) + "，长度 " + formatted.length + "）");
+  return true;
+}
+
+function handleHeybox(url, headers) {
+  const cookie = getHeader(headers, "cookie");
+  const heyboxId = matchQuery(url, "heybox_id");
+  const deviceId = matchQuery(url, "device_id") || matchQuery(url, "imei");
+  const pkey = matchCookie(cookie, "pkey");
+  const tokenId = matchCookie(cookie, "x_xhh_tokenid");
+  if (!heyboxId || !deviceId || !pkey || !tokenId) return;
+
+  const formatted = JSON.stringify({
+    heybox_id: heyboxId,
+    pkey: pkey,
+    device_id: deviceId,
+    x_xhh_tokenid: tokenId,
+  });
+  const skip = shouldSkipNotify(STORE_KEYS.heybox, STORE_KEYS.heyboxTs, formatted);
+  $persistentStore.write(formatted, STORE_KEYS.heybox);
+  if (skip) return;
+  markNotified(STORE_KEYS.heyboxTs);
+
+  const hasUrl = !!readPanelUrl();
+  notifyCopy(
+    "小黑盒凭据已提取",
+    "账号 ID：" + maskText(heyboxId) + " → 贴到 HEYBOX_COOKIE",
+    hasUrl ? "点击本通知自动复制 JSON 并打开看板。" : "点击本通知自动复制标准 JSON 到剪贴板，去看板粘贴保存即可。",
+    formatted
+  );
+  console.log("[聚合签到] 已提取小黑盒凭据 JSON（ID " + maskText(heyboxId) + "，长度 " + formatted.length + "）");
+}
+
+function handleManualRun() {
+  const jdPc = $persistentStore.read(STORE_KEYS.jdPc) || "";
+  const jd = $persistentStore.read(STORE_KEYS.jd) || "";
+  const hb = $persistentStore.read(STORE_KEYS.heybox) || "";
+  if (!jdPc && !jd && !hb) {
+    $notification.post(
+      "聚合签到 Cookie 提取",
+      "暂无已缓存的凭据",
+      "请先开启本插件开关，再在 Safari 登录 home.m.jd.com（移动长效）/ club.jd.com（PC 态）或打开小黑盒 App 触发抓取。"
+    );
+    return;
+  }
+  if (jdPc) {
+    const pin = matchCookie(jdPc, "pin");
+    notifyCopy("重发：京东【PC 态】Cookie", "账号：" + maskText(pin) + " → 贴到 JD_COOKIE", "点击本通知复制到剪贴板。", jdPc);
+  }
+  if (jd) {
+    const pin = matchCookie(jd, "pt_pin");
+    const tag = isShortAppOpen(matchCookie(jd, "pt_key")) ? "短效" : "长效";
+    notifyCopy("重发：京东【移动端·" + tag + "】Cookie", "账号：" + maskText(pin) + " → 贴到 JD_APP_COOKIE", "点击本通知复制到剪贴板。", jd);
+  }
+  if (hb) {
+    let hid = "";
+    try { hid = JSON.parse(hb).heybox_id || ""; } catch (_) {}
+    notifyCopy("重发：小黑盒凭据 JSON", "账号 ID：" + maskText(hid) + " → 贴到 HEYBOX_COOKIE", "点击本通知复制到剪贴板。", hb);
+  }
+}
+
+try {
+  if (typeof $request !== "undefined" && $request && $request.url) {
+    const url = String($request.url);
+    const headers = $request.headers || {};
+    const cookie = getHeader(headers, "cookie");
+    if (/^https?:\/\/(bean|club|home|order)\.jd\.com\//i.test(url)) {
+      handleJdPc(cookie);
+    } else if (/^https?:\/\/(home\.m|me-api|api\.m)\.jd\.com\//i.test(url)) {
+      // 优先识别移动端 pt_key；若请求来自桌面网页（如 bean.jd.com 调 api.m.jd.com），兜底识别 PC 态 thor
+      if (!handleJdApp(cookie)) {
+        handleJdPc(cookie);
+      }
+    } else if (/^https?:\/\/api\.xiaoheihe\.cn\//i.test(url)) {
+      handleHeybox(url, headers);
+    }
+  } else {
+    handleManualRun();
+  }
+} catch (err) {
+  console.log("[聚合签到] 提取脚本异常：" + (err && err.message ? err.message : String(err)));
+}
+
+$done({});
