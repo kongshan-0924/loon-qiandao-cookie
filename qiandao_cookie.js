@@ -1,11 +1,12 @@
 /**
  * 聚合签到 Cookie 一键提取脚本（Loon 专用）
  *
- * 支持站点（一插件三用）：
+ * 支持站点（一插件四用）：
  *   1. 京东移动端（home.m / me-api / api.m.jd.com） -> pt_key=...; pt_pin=...; （填 JD_APP_COOKIE）
- *      自动区分「M 端网页长效（非 app_open，约 15–30 天）」与「App 短效（app_open，约 1–2 天）」
- *   2. 京东 PC 态（bean / club / home / order.jd.com）-> thor=...; pin=...;      （填 JD_COOKIE）
- *   3. 小黑盒（api.xiaoheihe.cn）                    -> 自动组装标准 4 字段 JSON（填 HEYBOX_COOKIE）
+ *      自动区分「M 端网页长效」与「App 短效 app_open」
+ *   2. 京东续期密钥（api.m / me-api / ms.jr.jd.com）-> pin=...; wskey=...;     （填 JD_WSCK）
+ *   3. 京东 PC 态（bean / club / home / order.jd.com）-> thor=...; pin=...;      （填 JD_COOKIE）
+ *   4. 小黑盒（api.xiaoheihe.cn）                    -> 自动组装标准 4 字段 JSON（填 HEYBOX_COOKIE）
  *
  * 可选参数（通过插件 [Argument] 传入）：
  *   panelUrl：点击通知后自动跳转的网址（留空则点击通知仅写入剪贴板）
@@ -17,6 +18,8 @@ const STORE_KEYS = {
   jdTs: "qiandao_last_jd_ts",
   jdShort: "qiandao_last_jd_short_cookie",
   jdShortTs: "qiandao_last_jd_short_ts",
+  jdWsck: "qiandao_last_jd_wsck",
+  jdWsckTs: "qiandao_last_jd_wsck_ts",
   jdPc: "qiandao_last_jd_pc_cookie",
   jdPcTs: "qiandao_last_jd_pc_ts",
   heybox: "qiandao_last_heybox_cookie",
@@ -89,8 +92,32 @@ function notifyCopy(title, subtitle, body, payload) {
 
 function shouldSkipNotify(valKey, tsKey, formatted) {
   const prev = $persistentStore.read(valKey) || "";
-  // 同一凭据 15 秒内防抖；若凭据值变化（例如刚重新登录拿到新 thor/pt_key），立即放行通知
+  // 同一凭据 15 秒内防抖；若凭据值变化（例如刚重新登录拿到新 thor/pt_key/wskey），立即放行通知
   return formatted === prev && inCooldown(tsKey);
+}
+
+function handleJdWsck(cookie) {
+  const wskey = matchCookie(cookie, "wskey");
+  const pin = matchCookie(cookie, "pin") || matchCookie(cookie, "pt_pin");
+  if (!wskey || wskey.length < 16 || !pin) return false;
+
+  const formatted = "pin=" + pin + "; wskey=" + wskey + ";";
+  const skip = shouldSkipNotify(STORE_KEYS.jdWsck, STORE_KEYS.jdWsckTs, formatted);
+  $persistentStore.write(formatted, STORE_KEYS.jdWsck);
+  if (skip) return true;
+  markNotified(STORE_KEYS.jdWsckTs);
+
+  const hasUrl = !!readPanelUrl();
+  notifyCopy(
+    "京东【wskey 续期密钥】已提取",
+    "账号：" + maskText(pin) + " → 贴到 JD_WSCK",
+    hasUrl
+      ? "点击通知复制到剪贴板并打开看板（移动端自动换票续期用，切勿外泄）。"
+      : "点击通知复制到剪贴板，贴到看板 JD_WSCK 保存即可（切勿外泄）。",
+    formatted
+  );
+  console.log("[聚合签到] 已提取京东 wskey（账号 " + maskText(pin) + "，长度 " + formatted.length + "）");
+  return true;
 }
 
 function handleJdApp(cookie) {
@@ -105,7 +132,6 @@ function handleJdApp(cookie) {
 
   const skip = shouldSkipNotify(valKey, tsKey, formatted);
   $persistentStore.write(formatted, valKey);
-  // 仅当还没有缓存过长效网页 pt_key 时，才把短效值作为兜底写入主缓存，避免误覆盖长效缓存
   if (shortToken) {
     const existingMain = $persistentStore.read(STORE_KEYS.jd) || "";
     if (!existingMain || isShortAppOpen(matchCookie(existingMain, "pt_key"))) {
@@ -120,7 +146,7 @@ function handleJdApp(cookie) {
     notifyCopy(
       "京东【移动端·短效】Cookie 已提取",
       "账号：" + maskText(ptPin) + "（App短效 1-2天）→ 贴 JD_APP_COOKIE",
-      "此为 App 短效 app_open；建议改用 Safari 登 home.m.jd.com 抓长效 Cookie（急用也可点通知复制）。",
+      "此为 App 短效 app_open；可改用 wskey 自动续期或点通知直接复制。",
       formatted
     );
   } else {
@@ -194,16 +220,21 @@ function handleHeybox(url, headers) {
 }
 
 function handleManualRun() {
+  const jdWsck = $persistentStore.read(STORE_KEYS.jdWsck) || "";
   const jdPc = $persistentStore.read(STORE_KEYS.jdPc) || "";
   const jd = $persistentStore.read(STORE_KEYS.jd) || "";
   const hb = $persistentStore.read(STORE_KEYS.heybox) || "";
-  if (!jdPc && !jd && !hb) {
+  if (!jdWsck && !jdPc && !jd && !hb) {
     $notification.post(
       "聚合签到 Cookie 提取",
       "暂无已缓存的凭据",
-      "请先开启本插件开关，再在 Safari 登录 home.m.jd.com（移动长效）/ club.jd.com（PC 态）或打开小黑盒 App 触发抓取。"
+      "请先开启本插件开关，再打开京东 App「我的」/ 京东金融、Safari 网页或小黑盒 App 触发抓取。"
     );
     return;
+  }
+  if (jdWsck) {
+    const pin = matchCookie(jdWsck, "pin");
+    notifyCopy("重发：京东【wskey 续期密钥】", "账号：" + maskText(pin) + " → 贴到 JD_WSCK", "点击本通知复制到剪贴板。", jdWsck);
   }
   if (jdPc) {
     const pin = matchCookie(jdPc, "pin");
@@ -228,8 +259,9 @@ try {
     const cookie = getHeader(headers, "cookie");
     if (/^https?:\/\/(bean|club|home|order)\.jd\.com\//i.test(url)) {
       handleJdPc(cookie);
-    } else if (/^https?:\/\/(home\.m|me-api|api\.m)\.jd\.com\//i.test(url)) {
-      // 优先识别移动端 pt_key；若请求来自桌面网页（如 bean.jd.com 调 api.m.jd.com），兜底识别 PC 态 thor
+    } else if (/^https?:\/\/(home\.m|me-api|api\.m|ms\.jr)\.jd\.com\//i.test(url)) {
+      // 独立检查 wskey（同一条 api.m 请求可能同时携带 wskey 和 pt_key）
+      handleJdWsck(cookie);
       if (!handleJdApp(cookie)) {
         handleJdPc(cookie);
       }

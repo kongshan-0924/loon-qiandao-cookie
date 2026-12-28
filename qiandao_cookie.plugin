@@ -1,16 +1,16 @@
 #!name = 聚合签到 Cookie 提取
-#!desc = 按需开启：Safari 登录 home.m.jd.com（移动长效 pt_key）或 club.jd.com（PC 态 thor）、打开京东 App（短效）或小黑盒 App，自动提取干净 Cookie 并标注长短效，点通知写入剪贴板。用完关闭开关即可。
+#!desc = 按需开启：自动提取京东移动端 pt_key、续期密钥 wskey、PC 态 thor/pin 与小黑盒凭据，点通知写入剪贴板。用完关闭开关即可。
 #!author = Kongshan
 #!tag = 聚合签到
-#!date = 2026-12-28 16:06:00
+#!date = 2026-12-28 16:22:00
 
 [Argument]
 panelUrl = input, "", tag = 看板地址(可选), desc = 点击通知跳转的网址，留空则仅复制到剪贴板
 
 [Script]
-http-request ^https:\/\/(home\.m|me-api|api\.m)\.jd\.com\/ script-path=https://cdn.jsdelivr.net/gh/kongshan-0924/loon-qiandao-cookie@20261228/qiandao_cookie.js, requires-body=false, timeout=10, enable=true, tag=提取京东移动端Cookie, argument=[{panelUrl}]
-http-request ^https:\/\/(bean|club|home|order)\.jd\.com\/ script-path=https://cdn.jsdelivr.net/gh/kongshan-0924/loon-qiandao-cookie@20261228/qiandao_cookie.js, requires-body=false, timeout=10, enable=true, tag=提取京东PC态Cookie, argument=[{panelUrl}]
-http-request ^https:\/\/api\.xiaoheihe\.cn\/ script-path=https://cdn.jsdelivr.net/gh/kongshan-0924/loon-qiandao-cookie@20261228/qiandao_cookie.js, requires-body=false, timeout=10, enable=true, tag=提取小黑盒Cookie, argument=[{panelUrl}]
+http-request ^https:\/\/(home\.m|me-api|api\.m|ms\.jr)\.jd\.com\/ script-path=https://cdn.jsdelivr.net/gh/kongshan-0924/loon-qiandao-cookie@20261228b/qiandao_cookie.js, requires-body=false, timeout=10, enable=true, tag=提取京东移动端与wskey, argument=[{panelUrl}]
+http-request ^https:\/\/(bean|club|home|order)\.jd\.com\/ script-path=https://cdn.jsdelivr.net/gh/kongshan-0924/loon-qiandao-cookie@20261228b/qiandao_cookie.js, requires-body=false, timeout=10, enable=true, tag=提取京东PC态Cookie, argument=[{panelUrl}]
+http-request ^https:\/\/api\.xiaoheihe\.cn\/ script-path=https://cdn.jsdelivr.net/gh/kongshan-0924/loon-qiandao-cookie@20261228b/qiandao_cookie.js, requires-body=false, timeout=10, enable=true, tag=提取小黑盒Cookie, argument=[{panelUrl}]
 
 [Mitm]
-hostname = home.m.jd.com, me-api.jd.com, api.m.jd.com, bean.jd.com, club.jd.com, home.jd.com, order.jd.com, api.xiaoheihe.cn
+hostname = home.m.jd.com, me-api.jd.com, api.m.jd.com, ms.jr.jd.com, bean.jd.com, club.jd.com, home.jd.com, order.jd.com, api.xiaoheihe.cn
