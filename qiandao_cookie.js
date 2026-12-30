@@ -2,17 +2,18 @@
  * 聚合签到 Cookie 一键提取脚本（Loon 专用）
  *
  * 支持站点（一插件四用）：
- *   1. 京东移动端（home.m / me-api / api.m.jd.com） -> pt_key=...; pt_pin=...; （填 JD_APP_COOKIE）
+ *   1. 京东移动端（home.m / me-api / api.m / wq / wqs 等）-> pt_key=...; pt_pin=...; （填 JD_APP_COOKIE）
  *      自动区分「M 端网页长效」与「App 短效 app_open」
- *   2. 京东续期密钥（api.m / me-api / ms.jr.jd.com）-> pin=...; wskey=...;     （填 JD_WSCK）
- *   3. 京东 PC 态（bean / club / home / order.jd.com）-> thor=...; pin=...;      （填 JD_COOKIE）
- *   4. 小黑盒（api.xiaoheihe.cn）                    -> 自动组装标准 4 字段 JSON（填 HEYBOX_COOKIE）
+ *   2. 京东续期密钥（api.m / im-x / msg.m / ms.jr / wq 等请求与响应 Set-Cookie）-> pin=...; wskey=...; （填 JD_WSCK）
+ *   3. 京东 PC 态（bean / club / home / order.jd.com）-> thor=...; pin=...; （填 JD_COOKIE）
+ *   4. 小黑盒（api.xiaoheihe.cn）-> 自动组装标准 4 字段 JSON（填 HEYBOX_COOKIE）
  *
  * 可选参数（通过插件 [Argument] 传入）：
  *   panelUrl：点击通知后自动跳转的网址（留空则点击通知仅写入剪贴板）
  */
 
 const COOLDOWN_MS = 15000;
+const DIAG_COOLDOWN_MS = 60000;
 const STORE_KEYS = {
   jd: "qiandao_last_jd_cookie",
   jdTs: "qiandao_last_jd_ts",
@@ -24,6 +25,7 @@ const STORE_KEYS = {
   jdPcTs: "qiandao_last_jd_pc_ts",
   heybox: "qiandao_last_heybox_cookie",
   heyboxTs: "qiandao_last_heybox_ts",
+  diagPrefix: "qiandao_diag_ts_",
 };
 
 function readPanelUrl() {
@@ -45,21 +47,44 @@ function getHeader(headers, key) {
   if (!headers) return "";
   const target = key.toLowerCase();
   for (const k of Object.keys(headers)) {
-    if (k.toLowerCase() === target) return String(headers[k] || "");
+    if (k.toLowerCase() === target) {
+      const val = headers[k];
+      if (Array.isArray(val)) return val.join("\n");
+      return String(val || "");
+    }
   }
   return "";
 }
 
+function extractSetCookiePairs(rawSetCookie) {
+  if (!rawSetCookie) return "";
+  // 兼容数组合并后的换行，或逗号拼接的多个 Set-Cookie（忽略 Expires=Wed, 30 Dec ... 中的日期逗号）
+  const chunks = String(rawSetCookie)
+    .split(/\r?\n|,(?=\s*[A-Za-z0-9_.-]+=)/)
+    .map(function (seg) {
+      return seg.split(";")[0].trim();
+    })
+    .filter(function (pair) {
+      return pair.indexOf("=") > 0;
+    });
+  return chunks.join("; ");
+}
+
 function matchCookie(cookieStr, name) {
   if (!cookieStr) return "";
-  const m = cookieStr.match(new RegExp("(?:^|[;\\s])" + name + "=([^;\\s]+)"));
+  const m = String(cookieStr).match(new RegExp("(?:^|[;\\s])" + name + "=([^;\\s]+)", "i"));
   return m ? m[1] : "";
 }
 
 function matchQuery(url, name) {
   if (!url) return "";
-  const m = url.match(new RegExp("[?&]" + name + "=([^&#]+)"));
+  const m = String(url).match(new RegExp("[?&]" + name + "=([^&#]+)", "i"));
   return m ? decodeURIComponent(m[1]) : "";
+}
+
+function extractHost(url) {
+  const m = String(url || "").match(/^https?:\/\/([^/?#]+)/i);
+  return m ? m[1].toLowerCase() : "";
 }
 
 function maskText(str) {
@@ -74,9 +99,9 @@ function isShortAppOpen(ptKey) {
   return /^app_open/i.test(String(ptKey || ""));
 }
 
-function inCooldown(tsKey) {
+function inCooldown(tsKey, windowMs) {
   const prev = Number($persistentStore.read(tsKey) || "0");
-  return prev > 0 && Date.now() - prev < COOLDOWN_MS;
+  return prev > 0 && Date.now() - prev < (windowMs || COOLDOWN_MS);
 }
 
 function markNotified(tsKey) {
@@ -93,12 +118,28 @@ function notifyCopy(title, subtitle, body, payload) {
 function shouldSkipNotify(valKey, tsKey, formatted) {
   const prev = $persistentStore.read(valKey) || "";
   // 同一凭据 15 秒内防抖；若凭据值变化（例如刚重新登录拿到新 thor/pt_key/wskey），立即放行通知
-  return formatted === prev && inCooldown(tsKey);
+  return formatted === prev && inCooldown(tsKey, COOLDOWN_MS);
 }
 
-function handleJdWsck(cookie) {
-  const wskey = matchCookie(cookie, "wskey");
-  const pin = matchCookie(cookie, "pin") || matchCookie(cookie, "pt_pin");
+function logHostDiag(phase, url, cookieStr) {
+  const host = extractHost(url);
+  if (!host) return;
+  const key = STORE_KEYS.diagPrefix + phase + "_" + host;
+  if (inCooldown(key, DIAG_COOLDOWN_MS)) return;
+  markNotified(key);
+  const found = ["wskey", "pin", "pt_key", "pt_pin", "thor"].filter(function (k) {
+    return !!matchCookie(cookieStr, k);
+  });
+  // 仅打印脱敏后的域名与存在的键名，绝不输出任何凭据值
+  console.log(
+    "[聚合签到][诊断] " + phase + " " + host +
+    " 命中（检测到键名：" + (found.length ? found.join(",") : "无目标键") + "）"
+  );
+}
+
+function handleJdWsck(cookie, url) {
+  const wskey = matchCookie(cookie, "wskey") || matchQuery(url, "wskey");
+  const pin = matchCookie(cookie, "pin") || matchCookie(cookie, "pt_pin") || matchQuery(url, "pin") || matchQuery(url, "pt_pin");
   if (!wskey || wskey.length < 16 || !pin) return false;
 
   const formatted = "pin=" + pin + "; wskey=" + wskey + ";";
@@ -116,7 +157,7 @@ function handleJdWsck(cookie) {
       : "点击通知复制到剪贴板，贴到看板 JD_WSCK 保存即可（切勿外泄）。",
     formatted
   );
-  console.log("[聚合签到] 已提取京东 wskey（账号 " + maskText(pin) + "，长度 " + formatted.length + "）");
+  console.log("[聚合签到] 已提取京东 wskey（来源 " + extractHost(url) + "，账号 " + maskText(pin) + "，长度 " + formatted.length + "）");
   return true;
 }
 
@@ -146,7 +187,7 @@ function handleJdApp(cookie) {
     notifyCopy(
       "京东【移动端·短效】Cookie 已提取",
       "账号：" + maskText(ptPin) + "（App短效 1-2天）→ 贴 JD_APP_COOKIE",
-      "此为 App 短效 app_open；可改用 wskey 自动续期或点通知直接复制。",
+      "此为 App 短效 app_open；建议切至「我的/消息」触发 wskey 或点通知直接复制。",
       formatted
     );
   } else {
@@ -228,7 +269,7 @@ function handleManualRun() {
     $notification.post(
       "聚合签到 Cookie 提取",
       "暂无已缓存的凭据",
-      "请先开启本插件开关，再打开京东 App「我的」/ 京东金融、Safari 网页或小黑盒 App 触发抓取。"
+      "请先开启本插件开关，彻底杀掉京东 App 后重新打开「我的 / 消息」，或打开小黑盒 App 触发抓取。"
     );
     return;
   }
@@ -253,15 +294,25 @@ function handleManualRun() {
 }
 
 try {
-  if (typeof $request !== "undefined" && $request && $request.url) {
-    const url = String($request.url);
-    const headers = $request.headers || {};
+  const isResponse = typeof $response !== "undefined" && $response && $response.headers;
+  const url = (typeof $request !== "undefined" && $request && $request.url) ? String($request.url) : "";
+  if (isResponse && url) {
+    const reqCookie = getHeader($request && $request.headers, "cookie");
+    const respCookie = extractSetCookiePairs(getHeader($response.headers, "set-cookie"));
+    const merged = [respCookie, reqCookie].filter(Boolean).join("; ");
+    if (/^https?:\/\/(api\.m|beta-api\.m|ms\.jr|im-x|msg\.m|wq|wqs)\.jd\.com\//i.test(url)) {
+      const gotWsck = handleJdWsck(merged, url);
+      if (!gotWsck) logHostDiag("resp", url, respCookie || merged);
+      handleJdApp(respCookie || merged);
+    }
+  } else if (url) {
+    const headers = ($request && $request.headers) || {};
     const cookie = getHeader(headers, "cookie");
     if (/^https?:\/\/(bean|club|home|order)\.jd\.com\//i.test(url)) {
       handleJdPc(cookie);
-    } else if (/^https?:\/\/(home\.m|me-api|api\.m|ms\.jr)\.jd\.com\//i.test(url)) {
-      // 独立检查 wskey（同一条 api.m 请求可能同时携带 wskey 和 pt_key）
-      handleJdWsck(cookie);
+    } else if (/^https?:\/\/(home\.m|me-api|api\.m|beta-api\.m|color\.m|ms\.jr|im-x|msg\.m|wq|wqs)\.jd\.com\//i.test(url)) {
+      const gotWsck = handleJdWsck(cookie, url);
+      if (!gotWsck) logHostDiag("req", url, cookie);
       if (!handleJdApp(cookie)) {
         handleJdPc(cookie);
       }
